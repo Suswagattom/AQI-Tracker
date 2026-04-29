@@ -83,8 +83,8 @@ POLICY_DB = {
 
 DEFAULT_POLICIES = [
     "World Health Organization (WHO) Air Quality Guidelines.",
-    "Local EPA or Ministry of Environment ambient air quality monitoring.",
-    "National vehicular emission standards and industrial compliance.",
+    "International standard air quality monitoring protocols.",
+    "Global agreements on transboundary air pollution mitigation.",
 ]
 
 def get_policies(state: str, aqi: float) -> list[str]:

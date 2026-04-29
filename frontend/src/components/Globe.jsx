@@ -1,14 +1,15 @@
-import { useEffect, useRef, useCallback } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
-import { MAP_STYLE_DARK, MAP_STYLE_LIGHT, INITIAL_CENTER, INITIAL_ZOOM, FLY_TO_OPTIONS } from '../utils/constants';
+import { MAP_STYLE_DARK, MAP_STYLE_LIGHT, INITIAL_CENTER, FLY_TO_OPTIONS } from '../utils/constants';
 import { getCountryChoroplethColor } from '../utils/aqiHelpers';
 
-export default function Globe({ selectedCity, onMapReady, theme, showOverlay, onCitySelect }) {
+export default function Globe({ selectedCity, onMapReady, theme, showOverlay, onCitySelect, aqiFilter }) {
   const containerRef = useRef(null);
   const mapRef = useRef(null);
   const markerRef = useRef(null);
   const capitalsRef = useRef({});
+  const aqiDataRef = useRef({});
 
   // Fetch capitals mapping once
   useEffect(() => {
@@ -22,104 +23,136 @@ export default function Globe({ selectedCity, onMapReady, theme, showOverlay, on
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
 
-    const initialStyle = theme === 'light' ? MAP_STYLE_LIGHT : MAP_STYLE_DARK;
+    const initialStyleUrl = theme === 'light' ? MAP_STYLE_LIGHT : MAP_STYLE_DARK;
 
-    const map = new maplibregl.Map({
-      container: containerRef.current,
-      style: initialStyle,
-      center: INITIAL_CENTER,
-      zoom: INITIAL_ZOOM,
-      pitch: 0,
-      bearing: 0,
-      projection: { type: 'globe' }
-    });
+    // Fetch the style JSON and inject the globe projection to FORCE it
+    fetch(initialStyleUrl)
+      .then(r => r.json())
+      .then(style => {
+        // Force the globe projection directly into the style object
+        style.projection = { type: 'globe' };
 
-    const setupGlobe = () => {
-      // Force globe projection again just in case the style tries to override it
-      map.setProjection({ type: 'globe' });
+        const map = new maplibregl.Map({
+          container: containerRef.current,
+          style: style,
+          center: INITIAL_CENTER,
+          zoom: 1.2, // Zoomed out enough to see the globe curve
+          pitch: 0,
+          bearing: 0,
+          antialias: true
+        });
 
-      // Load AQI Data and build expression
-      fetch('/countries_aqi.json')
-        .then(res => res.json())
-        .then(data => {
-          const matchExpression = ['match', ['get', 'iso_a3']];
-          for (const [iso, aqi] of Object.entries(data)) {
-            matchExpression.push(iso);
-            matchExpression.push(getCountryChoroplethColor(aqi));
-          }
-          matchExpression.push('rgba(50, 50, 70, 0.3)'); // Default color
-
-          if (!map.getSource('countries')) {
-            map.addSource('countries', {
-              type: 'geojson',
-              data: '/countries.geojson',
-              generateId: true
-            });
-          }
-
-          if (!map.getLayer('countries-fill')) {
-            // We append the layer without a beforeId so it doesn't fail if 'waterway' is missing.
-            map.addLayer({
-              id: 'countries-fill',
-              type: 'fill',
-              source: 'countries',
-              maxzoom: 5, // Auto-hide when zooming into city view
-              layout: {
-                visibility: showOverlay ? 'visible' : 'none'
-              },
-              paint: {
-                'fill-color': matchExpression,
-                'fill-opacity': 0.8,
-                'fill-outline-color': 'rgba(255, 255, 255, 0.2)'
+        const setupGlobe = () => {
+          // Load AQI Data and build expression
+          fetch('/countries_aqi.json')
+            .then(res => res.json())
+            .then(data => {
+              aqiDataRef.current = data;
+              const matchExpression = ['match', ['get', 'iso_a3']];
+              for (const [iso, aqi] of Object.entries(data)) {
+                matchExpression.push(iso);
+                matchExpression.push(getCountryChoroplethColor(aqi));
               }
-            });
+              matchExpression.push('rgba(50, 50, 70, 0.3)'); // Default color
+
+              if (!map.getSource('countries')) {
+                map.addSource('countries', {
+                  type: 'geojson',
+                  data: '/countries.geojson',
+                  generateId: true
+                });
+              }
+
+              if (!map.getLayer('countries-fill')) {
+                map.addLayer({
+                  id: 'countries-fill',
+                  type: 'fill',
+                  source: 'countries',
+                  maxzoom: 5, // Auto-hide when zooming into city view
+                  layout: {
+                    visibility: showOverlay ? 'visible' : 'none'
+                  },
+                  paint: {
+                    'fill-color': matchExpression,
+                    'fill-opacity': 0.8,
+                    'fill-outline-color': 'rgba(255, 255, 255, 0.2)'
+                  }
+                });
+              }
+
+              // Apply initial filter if any
+              applyAqiFilter(map, aqiFilter, data);
+            })
+            .catch(console.error);
+        };
+
+        map.on('style.load', () => {
+          setupGlobe();
+          if (onMapReady) onMapReady(map);
+        });
+
+        // Handle Country Clicks
+        map.on('click', 'countries-fill', (e) => {
+          if (!onCitySelect || !e.features.length) return;
+          const iso = e.features[0].properties.iso_a3;
+          const capital = capitalsRef.current[iso];
+          if (capital) {
+            onCitySelect(capital);
           }
-        })
-        .catch(console.error);
-    };
+        });
 
-    map.on('style.load', () => {
-      setupGlobe();
-      if (onMapReady) onMapReady(map);
-    });
+        // Change cursor
+        map.on('mouseenter', 'countries-fill', () => { map.getCanvas().style.cursor = 'pointer'; });
+        map.on('mouseleave', 'countries-fill', () => { map.getCanvas().style.cursor = ''; });
 
-    // Handle Country Clicks
-    map.on('click', 'countries-fill', (e) => {
-      if (!onCitySelect || !e.features.length) return;
-      const iso = e.features[0].properties.iso_a3;
-      const capital = capitalsRef.current[iso];
-      if (capital) {
-        onCitySelect(capital);
-      }
-    });
-
-    // Change cursor
-    map.on('mouseenter', 'countries-fill', () => { map.getCanvas().style.cursor = 'pointer'; });
-    map.on('mouseleave', 'countries-fill', () => { map.getCanvas().style.cursor = ''; });
-
-    mapRef.current = map;
+        mapRef.current = map;
+      });
 
     return () => {
       if (markerRef.current) markerRef.current.remove();
-      map.remove();
+      if (mapRef.current) mapRef.current.remove();
       mapRef.current = null;
     };
   }, []); // Run once
+
+  const applyAqiFilter = (map, filter, data) => {
+    if (!map.getLayer('countries-fill')) return;
+    if (filter === 'All') {
+      map.setFilter('countries-fill', null);
+    } else {
+      const matchingIsos = [];
+      for (const [iso, aqi] of Object.entries(data)) {
+         if (filter === 'Good' && aqi <= 50) matchingIsos.push(iso);
+         else if (filter === 'Moderate' && aqi > 50 && aqi <= 100) matchingIsos.push(iso);
+         else if (filter === 'Unhealthy' && aqi > 100 && aqi <= 200) matchingIsos.push(iso);
+         else if (filter === 'Hazardous' && aqi > 200) matchingIsos.push(iso);
+      }
+      if (matchingIsos.length > 0) {
+        map.setFilter('countries-fill', ['in', ['get', 'iso_a3'], ...matchingIsos]);
+      } else {
+        map.setFilter('countries-fill', ['==', ['get', 'iso_a3'], 'NONE']);
+      }
+    }
+  };
+
+  // React to AQI Filter changes
+  useEffect(() => {
+    if (!mapRef.current) return;
+    applyAqiFilter(mapRef.current, aqiFilter, aqiDataRef.current);
+  }, [aqiFilter]);
 
   // React to theme changes
   useEffect(() => {
     if (!mapRef.current) return;
     const map = mapRef.current;
-    const newStyle = theme === 'light' ? MAP_STYLE_LIGHT : MAP_STYLE_DARK;
+    const newStyleUrl = theme === 'light' ? MAP_STYLE_LIGHT : MAP_STYLE_DARK;
     
-    // Changing style completely replaces layers, so we have to re-add them
-    map.setStyle(newStyle);
-    // The 'style.load' event inside the initial useEffect won't run again for setupGlobe
-    // So we add a one-time listener for this style change
-    map.once('style.load', () => {
-      map.setProjection({ type: 'globe' });
-
-      fetch('/countries_aqi.json').then(r => r.json()).then(data => {
+    fetch(newStyleUrl).then(r => r.json()).then(style => {
+      style.projection = { type: 'globe' };
+      map.setStyle(style);
+      
+      map.once('style.load', () => {
+        const data = aqiDataRef.current;
         const matchExpression = ['match', ['get', 'iso_a3']];
         for (const [iso, aqi] of Object.entries(data)) {
           matchExpression.push(iso);
@@ -149,6 +182,7 @@ export default function Globe({ selectedCity, onMapReady, theme, showOverlay, on
             }
           });
         }
+        applyAqiFilter(map, aqiFilter, data);
       });
     });
   }, [theme]);

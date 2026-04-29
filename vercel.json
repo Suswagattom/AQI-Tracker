@@ -3,14 +3,11 @@
   "outputDirectory": "frontend/dist",
   "framework": "vite",
   "rewrites": [
-    {
-      "source": "/api/(.*)",
-      "destination": "/backend/main.py"
-    }
+    { "source": "/api/(.*)", "destination": "/backend/main.py" }
   ],
   "functions": {
     "backend/**/*.py": {
-      "runtime": "@vercel/python"
+      "runtime": "python3.11"
     }
   }
 }
